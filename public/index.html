@@ -445,12 +445,12 @@ textarea:focus-visible{outline:none}
     return new Promise(function(resolve,reject){
       var url=URL.createObjectURL(file), img=new Image();
       img.onload=function(){
-        var max=1600, s=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));
+        var max=1280, s=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));
         var c=document.createElement("canvas");
         c.width=Math.max(1,Math.round(img.naturalWidth*s)); c.height=Math.max(1,Math.round(img.naturalHeight*s));
         c.getContext("2d").drawImage(img,0,0,c.width,c.height);
         URL.revokeObjectURL(url);
-        resolve(c.toDataURL("image/jpeg",0.85).split(",")[1]);
+        resolve(c.toDataURL("image/jpeg",0.8).split(",")[1]);
       };
       img.onerror=function(){URL.revokeObjectURL(url);reject({code:"image_rejected"})};
       img.src=url;

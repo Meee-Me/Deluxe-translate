@@ -1,10 +1,9 @@
 // Deluxe Translate's API on Vercel (the same checks and prompts as netlify/functions/translate.mts).
-// Needs ANTHROPIC_API_KEY in the Vercel project; TRANSLATE_MODEL is optional.
-import Anthropic from '@anthropic-ai/sdk';
+// Translation is done by Max (our own AI) through its OpenAI-style API. Needs MAX_API_KEY (a max_… key)
+// in the Vercel project; MAX_API_URL (default https://max.deluxemain.com/api/v1) and TRANSLATE_MODEL are optional.
 
 const MAX_TEXT = 5000;
-const MAX_IMAGE_B64 = 4_000_000; // ~3 MB of JPEG; the page downsizes photos before sending
-const MODELS = [process.env.TRANSLATE_MODEL, 'claude-sonnet-5-5', 'claude-sonnet-4-5-20250929'].filter(Boolean);
+const MAX_IMAGE_B64 = 1_100_000; // Max refuses pictures over ~1.2 MB; the page downsizes photos before sending
 
 function textPrompt(src, from, to) {
   return (
@@ -43,7 +42,8 @@ function limited(request, now = Date.now()) {
   return recent.length > 20;
 }
 
-export function makeHandler(getClient) {
+// getAsk() returns async (content) => reply text, or null when Max is not set up.
+export function makeHandler(getAsk) {
   return async function handle(request) {
     if (request.method !== 'POST') return reply({ error: 'Use POST.' }, 405);
     if (limited(request)) return reply({ error: 'Too many requests. Wait a minute.' }, 429);
@@ -64,30 +64,34 @@ export function makeHandler(getClient) {
       if (!img) return reply({ error: 'No photo received.' }, 400);
       if (img.length > MAX_IMAGE_B64) return reply({ error: 'Photo is too large.' }, 413);
       content = [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img } },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + img } },
         { type: 'text', text: photoPrompt(from, to) },
       ];
     } else {
       return reply({ error: 'Unknown mode.' }, 400);
     }
 
-    const client = getClient();
-    if (!client) return reply({ error: 'Translation is not set up: add ANTHROPIC_API_KEY in Vercel.' }, 503);
-    let lastError = '';
-    for (const model of MODELS) {
-      try {
-        const msg = await client.messages.create({ model, max_tokens: 4000, messages: [{ role: 'user', content }] });
-        return reply({ text: msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim() });
-      } catch (e) {
-        lastError = String((e && e.message) || e);
-        if (!e || (e.status !== 404 && e.status !== 400)) break; // try the next model only if this one is unknown
-      }
+    const ask = getAsk();
+    if (!ask) return reply({ error: 'Translation is not set up: add MAX_API_KEY in Vercel.' }, 503);
+    try {
+      return reply({ text: (await ask(content)).trim() });
+    } catch (e) {
+      console.error('translate failed:', String((e && e.message) || e));
+      return reply({ error: 'Translation failed.' }, 502);
     }
-    console.error('translate failed:', lastError);
-    return reply({ error: 'Translation failed.' }, 502);
   };
 }
 
-let client = null;
-const handle = makeHandler(() => (process.env.ANTHROPIC_API_KEY ? (client = client || new Anthropic()) : null));
-export default { fetch: handle };
+const askMax = async (content) => {
+  const base = (process.env.MAX_API_URL || 'https://max.deluxemain.com/api/v1').replace(/\/+$/, '');
+  const res = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.MAX_API_KEY },
+    body: JSON.stringify({ model: process.env.TRANSLATE_MODEL || 'max-sonnet', messages: [{ role: 'user', content }] }),
+    signal: AbortSignal.timeout(55000),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.choices) throw new Error((data && data.error && data.error.message) || 'Max answered ' + res.status);
+  return data.choices[0].message.content || '';
+};
+export default { fetch: makeHandler(() => (process.env.MAX_API_KEY ? askMax : null)) };
